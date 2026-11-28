@@ -13,6 +13,7 @@ from typing import List, Optional
 
 from . import __version__
 from . import db as wm
+from .reply import find_target, open_reply, plan_reply
 from .state import default_state_path, load_state, save_state
 
 STALE_HOURS = 12
@@ -138,6 +139,31 @@ def cmd_new(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_reply(args: argparse.Namespace) -> int:
+    text = (sys.stdin.read() if args.text == "-" else args.text or "").strip()
+    with wm.snapshot(args.db) as snap:
+        plan = plan_reply(snap, find_target(snap, args.chat), text)
+    name = plan.chat.name
+    if args.dry_run:
+        if plan.url:
+            print(plan.url)
+        else:
+            print(f'"{name}": {plan.reason}. whatsmac would ' +
+                  ("copy your text and open WhatsApp." if text else "just open WhatsApp."))
+        return 0
+    open_reply(plan)
+    if plan.url and text:
+        print(f'Opened "{name}" in WhatsApp with your reply typed in. Review it and press Enter to send.')
+    elif plan.url:
+        print(f'Opened "{name}" in WhatsApp.')
+    elif text:
+        print(f'Copied your reply and opened WhatsApp ({plan.reason}). Open "{name}", paste with Cmd+V '
+              "and press Enter to send.")
+    else:
+        print(f'Opened WhatsApp ({plan.reason}). Open "{name}" from the chat list.')
+    return 0
+
+
 # ------------------------------------------------------------------ parser
 
 def build_parser() -> argparse.ArgumentParser:
@@ -145,7 +171,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="whatsmac",
         description="Read your WhatsApp Desktop chats on macOS from its local database. Read-only: it never "
-                    "opens WhatsApp's file (it reads a temporary copy) and never sends anything.")
+                    "opens WhatsApp's file (it reads a temporary copy) and never sends anything; `reply` "
+                    "only opens a chat with your text typed in.")
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     parser.add_argument("--db", default=None, help=db_help)
     sub = parser.add_subparsers(title="commands", metavar="COMMAND")
@@ -178,6 +205,12 @@ def build_parser() -> argparse.ArgumentParser:
                    help="for chats never read before, look back N hours (default 24)")
     p.add_argument("--peek", action="store_true", help="print without updating the state")
     p.add_argument("--json", action="store_true", help="one JSON object per line")
+
+    p = command("reply", "open a chat in WhatsApp with your reply typed in; you review it and press Enter "
+                         "(nothing is sent for you)", cmd_reply)
+    p.add_argument("chat", help="chat name (or part of it), jid, or any phone number with country code")
+    p.add_argument("text", nargs="?", default="", help='the reply ("-" reads it from stdin); omit it to just open the chat')
+    p.add_argument("--dry-run", action="store_true", help="print the link (or what would happen) instead of opening WhatsApp")
     return parser
 
 

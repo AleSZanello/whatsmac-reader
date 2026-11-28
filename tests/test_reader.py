@@ -125,6 +125,11 @@ class ChatsTest(ReaderTest):
             with self.assertRaises(whatsmac.ChatNotFound):
                 whatsmac.find_chat(snap, "nobody")
 
+    def test_invisible_direction_marks_are_removed(self):
+        self.wa.add_chat("15550000008@s.whatsapp.net", "‎You")
+        with self.snapshot() as snap:
+            self.assertEqual(whatsmac.find_chat(snap, "15550000008").name, "You")
+
     def test_unnamed_chat_uses_the_address_book(self):
         self.wa.add_chat("15550000007@s.whatsapp.net", None)
         self.wa.add_contact("Carol Example", whatsapp_id="15550000007@s.whatsapp.net")

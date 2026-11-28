@@ -83,6 +83,15 @@ class FakeWhatsApp:
         book.commit()
         book.close()
 
+    def add_lid_account(self, lid: str, phone: str) -> None:
+        """A row of LID.sqlite's ZWAZACCOUNT (created on first use)."""
+        book = sqlite3.connect(str(self.dir / "LID.sqlite"))
+        book.execute("CREATE TABLE IF NOT EXISTS ZWAZACCOUNT (Z_PK INTEGER PRIMARY KEY, ZIDENTIFIER VARCHAR, "
+                     "ZPHONENUMBER VARCHAR, ZCOUNTRYCODE VARCHAR, ZDISPLAYNAME VARCHAR)")
+        book.execute("INSERT INTO ZWAZACCOUNT (ZIDENTIFIER, ZPHONENUMBER) VALUES (?, ?)", (lid, phone))
+        book.commit()
+        book.close()
+
     def add_message(self, chat_jid: str, text: Optional[str] = None, ago_s: float = 60, from_me: bool = False,
                     member: Optional[int] = None, type: int = 0, caption: Optional[str] = None) -> int:
         date = time.time() - ago_s - CORE_DATA_EPOCH
