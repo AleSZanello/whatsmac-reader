@@ -9,19 +9,21 @@ from __future__ import annotations
 
 import datetime as dt
 import os
+import re
 import shutil
 import sqlite3
 import tempfile
 import time
 import unicodedata
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, Iterable, Iterator, List, Optional, Tuple
 
 CONTAINER = Path("~/Library/Group Containers/group.net.whatsapp.WhatsApp.shared")
 DB_NAME = "ChatStorage.sqlite"
 CONTACTS_NAME = "ContactsV2.sqlite"
+LID_NAME = "LID.sqlite"
 ENV_DB = "WHATSMAC_DB"
 TMP_PREFIX = "whatsmac-"
 
@@ -112,6 +114,7 @@ class Snapshot:
     con: sqlite3.Connection
     names: Dict[str, str]          # jid user part -> name, from WhatsApp's own address book
     path: Path                     # the original database (never opened)
+    phones: Dict[str, str] = field(default_factory=dict)  # LID -> phone number, from the address book
 
 
 # ------------------------------------------------------------------ helpers
@@ -139,6 +142,22 @@ def fold(text: Optional[str]) -> str:
     """Lowercase without accents, for forgiving name matching."""
     decomposed = unicodedata.normalize("NFKD", text or "")
     return "".join(c for c in decomposed if not unicodedata.combining(c)).casefold()
+
+
+_INVISIBLE = re.compile("[​-‏‪-‮⁦-⁩﻿]")
+
+
+def clean_name(text: Optional[str]) -> Optional[str]:
+    """WhatsApp prefixes some names with invisible direction marks (e.g. U+200E before "You")."""
+    if text is None:
+        return None
+    return _INVISIBLE.sub("", str(text)).strip() or None
+
+
+def phone_digits(text: Optional[str]) -> Optional[str]:
+    """'+1 (555) 000-0001' -> '15550000001'; None if it isn't a phone number."""
+    digits = re.sub(r"[\s().+-]", "", text or "")
+    return digits if digits.isdigit() and 7 <= len(digits) <= 15 else None
 
 
 def default_db_path() -> Path:
@@ -190,23 +209,29 @@ def _copy(src: Path, dst_dir: Path) -> Path:
     return dst_dir / src.name
 
 
-def _address_book(src: Path, tmp: Path) -> Dict[str, str]:
-    """Names from WhatsApp's copy of your contacts, keyed by jid user part (phone number or LID).
-    Best effort: without it, group members show up by push name or number."""
+def _address_book(src: Path, tmp: Path) -> Tuple[Dict[str, str], Dict[str, str]]:
+    """From WhatsApp's copy of your contacts: (names keyed by jid user part, phone numbers keyed by
+    LID). Best effort: without it, group members show up by push name or number, and contacts that
+    WhatsApp only knows by LID can't be opened by `reply`."""
     names: Dict[str, str] = {}
+    phones: Dict[str, str] = {}
     try:
         copy = _copy(src, tmp)
     except WhatsMacError:
-        return names
+        return names, phones
     try:
         con = sqlite3.connect(str(copy))
         try:
             cols = {row[1] for row in con.execute("PRAGMA table_info(ZWAADDRESSBOOKCONTACT)")}
             keys = [c for c in ("ZLID", "ZWHATSAPPID") if c in cols]
             labels = [c for c in ("ZFULLNAME", "ZGIVENNAME", "ZBUSINESSNAME") if c in cols]
-            if keys and labels:
+            if keys:
                 for row in con.execute(f"SELECT {', '.join(keys + labels)} FROM ZWAADDRESSBOOKCONTACT"):
-                    name = next((str(v).strip() for v in row[len(keys):] if v and str(v).strip()), None)
+                    ids = dict(zip(keys, row[:len(keys)]))
+                    lid, wid = jid_user(ids.get("ZLID")), str(ids.get("ZWHATSAPPID") or "")
+                    if lid and wid.endswith("@s.whatsapp.net") and jid_user(wid).isdigit():
+                        phones.setdefault(lid, jid_user(wid))
+                    name = next((clean_name(v) for v in row[len(keys):] if clean_name(v)), None)
                     if name:
                         for key in row[:len(keys)]:
                             if key:
@@ -215,7 +240,31 @@ def _address_book(src: Path, tmp: Path) -> Dict[str, str]:
             con.close()
     except sqlite3.Error:
         pass
-    return names
+    return names, phones
+
+
+def _lid_phones(src: Path, tmp: Path) -> Dict[str, str]:
+    """LID -> phone number from WhatsApp's LID.sqlite (ZWAZACCOUNT), which covers far more contacts
+    than the address book. Best effort, like _address_book."""
+    phones: Dict[str, str] = {}
+    try:
+        copy = _copy(src, tmp)
+    except WhatsMacError:
+        return phones
+    try:
+        con = sqlite3.connect(str(copy))
+        try:
+            cols = {row[1] for row in con.execute("PRAGMA table_info(ZWAZACCOUNT)")}
+            if {"ZIDENTIFIER", "ZPHONENUMBER"} <= cols:
+                for ident, phone in con.execute("SELECT ZIDENTIFIER, ZPHONENUMBER FROM ZWAZACCOUNT "
+                                                "WHERE ZIDENTIFIER LIKE '%@lid' AND ZPHONENUMBER IS NOT NULL"):
+                    if str(phone).isdigit():
+                        phones.setdefault(jid_user(ident), str(phone))
+        finally:
+            con.close()
+    except sqlite3.Error:
+        pass
+    return phones
 
 
 @contextmanager
@@ -249,8 +298,10 @@ def snapshot(db_path: Optional[os.PathLike] = None, tries: int = 3) -> Iterator[
     if con is None:
         raise WhatsMacError(f"Could not get a consistent copy of the database after {tries} tries ({last_error}).")
     try:
-        names = _address_book(src.parent / CONTACTS_NAME, tmp)
-        yield Snapshot(con=con, names=names, path=src)
+        names, phones = _address_book(src.parent / CONTACTS_NAME, tmp)
+        for lid, phone in _lid_phones(src.parent / LID_NAME, tmp).items():
+            phones.setdefault(lid, phone)
+        yield Snapshot(con=con, names=names, path=src, phones=phones)
     finally:
         _cleanup(con, tmp)
 
@@ -264,7 +315,7 @@ _REAL_CHATS = "ZSESSIONTYPE IN (0, 1) AND COALESCE(ZREMOVED, 0) = 0 AND ZCONTACT
 
 def _chat(snap: Snapshot, row: sqlite3.Row) -> Chat:
     jid = row["ZCONTACTJID"]
-    name = row["ZPARTNERNAME"] or snap.names.get(jid_user(jid)) or jid_user(jid)
+    name = clean_name(row["ZPARTNERNAME"]) or snap.names.get(jid_user(jid)) or jid_user(jid)
     return Chat(id=row["Z_PK"], jid=jid, name=name, is_group=row["ZSESSIONTYPE"] == GROUP,
                 archived=bool(row["ZARCHIVED"] or row["ZHIDDEN"]), unread=row["ZUNREADCOUNT"] or 0,
                 last_message=to_unix(row["ZLASTMESSAGEDATE"]))
@@ -281,13 +332,19 @@ def list_chats(snap: Snapshot, include_archived: bool = False) -> List[Chat]:
 
 
 def find_chat(snap: Snapshot, query: str) -> Chat:
-    """A chat by jid, phone number or name. Names match without case or accents, whole name first,
-    then as a substring; more than one match is an error that lists them."""
+    """A chat by jid, phone number (any format: +1 555 000-0001) or name. Names match without case or
+    accents, whole name first, then as a substring; more than one match is an error that lists them."""
     chats = list_chats(snap, include_archived=True)
     q = query.strip()
     by_id = [c for c in chats if q in (c.jid, jid_user(c.jid))]
     if by_id:
         return by_id[0]
+    digits = phone_digits(q)
+    if digits:  # also finds chats WhatsApp keeps under a LID, through the known numbers
+        by_phone = [c for c in chats if not c.is_group
+                    and digits in (jid_user(c.jid), snap.phones.get(jid_user(c.jid)))]
+        if by_phone:
+            return by_phone[0]
     fq = fold(q)
     exact = [c for c in chats if fold(c.name) == fq]
     if len(exact) == 1:
@@ -299,6 +356,17 @@ def find_chat(snap: Snapshot, query: str) -> Chat:
         raise ChatNotFound(f'No chat matches "{query}". List them with: whatsmac chats --search "{query}" --all')
     shown = ", ".join(f'"{c.name}"' for c in matches[:8]) + (" ..." if len(matches) > 8 else "")
     raise ChatNotFound(f'"{query}" matches {len(matches)} chats ({shown}). Use the full name or the jid.')
+
+
+def chat_phone(snap: Snapshot, chat: Chat) -> Optional[str]:
+    """The phone number of a one-to-one chat (digits only), or None: groups have none, and a contact
+    WhatsApp knows only by LID has one only if LID.sqlite or the address book maps it."""
+    if chat.is_group:
+        return None
+    user = jid_user(chat.jid)
+    if chat.jid.endswith("@s.whatsapp.net") and user.isdigit():
+        return user
+    return snap.phones.get(user)
 
 
 # ------------------------------------------------------------------ messages
@@ -343,8 +411,9 @@ def _message(snap: Snapshot, chat: Chat, row: sqlite3.Row) -> Message:
         sender, sender_jid = "me", None
     elif chat.is_group:
         sender_jid = row["member_jid"]
-        sender = (row["member_contact"] or snap.names.get(jid_user(sender_jid)) or row["member_first"]
-                  or row["member_push"] or jid_user(sender_jid) or "unknown")
+        sender = (clean_name(row["member_contact"]) or snap.names.get(jid_user(sender_jid))
+                  or clean_name(row["member_first"]) or clean_name(row["member_push"]) or jid_user(sender_jid)
+                  or "unknown")
     else:
         sender, sender_jid = chat.name, chat.jid
     return Message(id=row["id"], chat_jid=chat.jid, chat_name=chat.name, is_group=chat.is_group,

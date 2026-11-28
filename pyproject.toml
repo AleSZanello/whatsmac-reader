@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "whatsmac-reader"
-version = "0.1.0"
+version = "0.2.0"
 description = "Read-only access to your WhatsApp Desktop chats on macOS, straight from its local SQLite database."
 readme = "README.md"
 license = { text = "MIT" }

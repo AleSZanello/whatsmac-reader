@@ -3,7 +3,7 @@
 Read your WhatsApp chats on macOS straight from WhatsApp Desktop's local database.
 
 - **Read-only.** It never opens WhatsApp's file: it reads a temporary copy and deletes it.
-- **No API, no bot inside WhatsApp, no QR pairing.** It only reads what WhatsApp Desktop already stored on your Mac, and it never sends anything.
+- **No API, no bot inside WhatsApp, no QR pairing.** It only reads what WhatsApp Desktop already stored on your Mac, and it never sends anything. `whatsmac reply` opens a chat with your text typed in, and you press Enter.
 - **Zero dependencies.** Python 3.9+ standard library, so the Python that ships with macOS works.
 - **Made to build on.** A CLI with JSON output for scripts and cron jobs, plus a small Python API. Clone it, fork it, adapt it.
 
@@ -61,6 +61,7 @@ whatsmac read alice --since 2d          # since: 30m, 6h, 2d, 1w, 2026-01-31, 20
 whatsmac read 15550000001 --limit 0     # a chat by phone number or jid, every message
 whatsmac new                            # what arrived since the last `new`, across all chats
 whatsmac new --chat "Book Club" --chat alice   # ... only in these chats
+whatsmac reply alice "See you at 8?"    # open the chat with the reply typed in; you press Enter
 ```
 
 Chats are matched by full name first, then by part of the name, phone number or jid. If a name matches more than one chat, you get the list of matches instead of a guess.
@@ -74,6 +75,23 @@ Add `--json` to `chats`, `read` or `new` to get one JSON object per line ([JSON 
 `kind` is `text`, `image`, `video`, `audio`, `document`, `link`, `sticker`, `gif`, `contact`, `location`, `poll`, or `type-N` for types nobody has mapped yet. `text` is the message text, or the caption for media. System notices (encryption banners, group events, deleted messages) are skipped.
 
 Use `--db PATH` or the `WHATSMAC_DB` environment variable to read a different copy of the database.
+
+## Replying
+
+`whatsmac reply` takes you to a chat with your reply already typed. **It never presses Enter:** you read it, edit it if needed, and send it yourself.
+
+```sh
+whatsmac reply alice "See you at 8?"              # opens the chat with the text in the message box
+whatsmac reply "Book Club" "Count me in"          # groups: copies the text and brings WhatsApp to the front
+whatsmac reply alice                              # just open the chat
+whatsmac reply "+1 555 000 0001" "Hi!"            # any number with country code, even with no chat yet
+echo "a draft from your script" | whatsmac reply alice -
+whatsmac reply alice "See you at 8?" --dry-run    # print the link instead of opening it
+```
+
+One-to-one chats open through WhatsApp's `whatsapp://send?phone=<number>&text=<text>` link. Most chats are now identified by LID instead of by phone number; for those, the number comes from WhatsApp's `LID.sqlite` or its address book. No link opens a group, so for groups (and the rare contact without a known number) the text goes to the clipboard: open the chat, press Cmd+V, then Enter.
+
+The `chat_jid` from `whatsmac new --json` works as the chat argument, so a script can hand you a draft for a specific message without guessing names.
 
 ## Building a bot
 
@@ -109,8 +127,11 @@ with whatsmac.snapshot() as snap:                 # copies the database; deleted
     state = whatsmac.load_state("bot-state.json")
     new, state = whatsmac.read_new(snap, [chat], state)
 
+    plan = whatsmac.plan_reply(snap, chat, "Count me in")   # plan.url, or plan.reason if no link opens it
+
 # ... handle `new`, then:
 whatsmac.save_state("bot-state.json", state)
+whatsmac.open_reply(plan)                         # opens WhatsApp; you press Enter
 ```
 
 Every error derives from `whatsmac.WhatsMacError`: `DatabaseNotFound`, `AccessDenied`, `SchemaChanged`, `ChatNotFound`. The CLI exits with `1` for errors and `2` when the schema changed.
@@ -131,7 +152,7 @@ Some quirks you'll hit if you write your own queries:
 
 - **Dates count from 2001-01-01, not 1970** (Core Data's epoch). Add `978307200` to get Unix time.
 - **Message types** seen so far: `0` text, `1` image, `2` video, `3` audio, `4` contact, `5` location, `7` link, `8` document, `11` gif, `15` sticker, `46` poll. `6`, `10` and `14` are group events, system notices and deleted messages.
-- **jids**: `<number>@s.whatsapp.net` for people, `<id>@g.us` for groups, and `<id>@lid` for the newer privacy IDs that hide the phone number. `ContactsV2.sqlite` maps LIDs to names.
+- **jids**: `<number>@s.whatsapp.net` for people, `<id>@g.us` for groups, and `<id>@lid` for the newer privacy IDs that hide the phone number. `ContactsV2.sqlite` maps LIDs to names, and `LID.sqlite` (table `ZWAZACCOUNT`: `ZIDENTIFIER` → `ZPHONENUMBER`) maps them to phone numbers.
 - **WhatsApp re-syncs old history under new row ids.** To avoid replaying it, `read_new` ignores messages dated more than a day before the last one it returned from that chat.
 - If the newest message is many hours old, WhatsApp Desktop isn't syncing. Open it.
 
