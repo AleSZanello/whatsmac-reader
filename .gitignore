@@ -1,0 +1,13 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+.DS_Store
+
+# never commit a copy of a WhatsApp database or a bot's state
+*.sqlite
+*.sqlite-*
+state.json
+*.jsonl

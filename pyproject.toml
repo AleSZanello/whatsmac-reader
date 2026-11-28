@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "whatsmac-reader"
+version = "0.1.0"
+description = "Read-only access to your WhatsApp Desktop chats on macOS, straight from its local SQLite database."
+readme = "README.md"
+license = { text = "MIT" }
+authors = [{ name = "Ale S. Zanello" }]
+requires-python = ">=3.9"
+dependencies = []
+keywords = ["whatsapp", "macos", "sqlite", "chat", "export", "bot"]
+classifiers = [
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: MacOS",
+    "Programming Language :: Python :: 3",
+    "Topic :: Communications :: Chat",
+]
+
+[project.urls]
+Repository = "https://github.com/AleSZanello/whatsmac-reader"
+
+[project.scripts]
+whatsmac = "whatsmac.cli:main"
+
+[tool.setuptools]
+packages = ["whatsmac"]
